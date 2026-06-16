@@ -1,0 +1,280 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:java="http://www.mulesoft.org/schema/mule/java" 
+      xmlns:http="http://www.mulesoft.org/schema/mule/http" 
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns="http://www.mulesoft.org/schema/mule/core" 
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" 
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+      http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+      http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+      http://www.mulesoft.org/schema/mule/java http://www.mulesoft.org/schema/mule/java/current/mule-java.xsd">
+
+    <!-- ========================================= -->
+    <!-- API: Get Current Fiscal Quarter          -->
+    <!-- ========================================= -->
+    <flow name="get-fiscal-quarter-api" doc:id="get-fiscal-quarter-api">
+        <http:listener config-ref="HTTP_Listener_config" 
+                      path="/fiscal-quarter" 
+                      allowedMethods="GET"
+                      doc:name="Get Fiscal Quarter Endpoint"/>
+        
+        <logger level="INFO" 
+                doc:name="Log API Request"
+                message="[NetSuite Wrapper] Received request for current fiscal quarter"/>
+        
+        <!-- Get OAuth Token -->
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken" 
+                     value="#[payload.access_token]" 
+                     doc:name="Store Access Token"/>
+        
+        <logger level="INFO" 
+                doc:name="Log Token Retrieved"
+                message="[NetSuite Wrapper] OAuth token retrieved successfully"/>
+        
+        <!-- Build SuiteQL Query -->
+        <ee:transform doc:name="Build Query" doc:id="build-query">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "q": "SELECT periodname, startdate, enddate, closed, parent, year FROM accountingperiod WHERE isquarter = 'T' AND closed = 'F'   ORDER BY startdate DESC"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+        
+        <logger level="INFO" 
+                doc:name="Log Query"
+                message="[NetSuite Wrapper] Executing SuiteQL query"/>
+        
+        <!-- Execute SuiteQL -->
+        <http:request config-ref="NetSuite_Token_HTTP_Config" 
+                     method="POST" 
+                     path="/services/rest/query/v1/suiteql"
+                     doc:name="Execute SuiteQL">
+            <http:headers><![CDATA[#[output application/java
+---
+{
+    "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "Prefer": "transient"
+}]]]></http:headers>
+            <http:query-params><![CDATA[#[output application/java
+---
+{
+	"limit" : "100"
+}]]]></http:query-params>
+            <http:response-validator>
+                <http:success-status-code-validator values="200,400,404,500"/>
+            </http:response-validator>
+        </http:request>
+        
+        <logger level="INFO" 
+                doc:name="Log Raw Response"
+                message="#['[NetSuite Wrapper] NetSuite returned ' ++ (sizeOf(payload.items default []) as String) ++ ' quarters']"/>
+        
+        <!-- Filter for Current Quarter in DataWeave -->
+       <ee:transform doc:name="Find Current Quarter" doc:id="find-current">
+    <ee:message>
+        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+do {
+    var today = now() as Date
+    var allQuarters = payload.items default []
+    var currentQuarter = allQuarters filter ((quarter) -> 
+        (quarter.startdate as Date {format: "M/d/yyyy"}) <= today 
+        and (quarter.enddate as Date {format: "M/d/yyyy"}) >= today
+    )
+    var periodParts = if (sizeOf(currentQuarter) > 0) 
+                        ((currentQuarter[0].periodname default "") splitBy " ") 
+                      else []
+    var quarter = if (sizeOf(periodParts) > 0) (periodParts[0] replace "Q" with "") else ""
+    var year = if (sizeOf(periodParts) > 1) periodParts[1] else ""
+    ---
+    if (sizeOf(currentQuarter) > 0) {
+        success: true,
+        fiscalQuarter: year ++ " " ++ quarter,
+        periodName: currentQuarter[0].periodname,
+        startDate: currentQuarter[0].startdate,
+        endDate: currentQuarter[0].enddate,
+        allQuarters: allQuarters
+    } else {
+        success: false,
+        error: "No current quarter found",
+        fiscalQuarter: null,
+        allQuarters: allQuarters
+    }
+}]]></ee:set-payload>
+    </ee:message>
+</ee:transform>
+        
+        <logger level="INFO" 
+                doc:name="Log Final Response"
+                message="#['[NetSuite Wrapper] Fiscal quarter: ' ++ (payload.fiscalQuarter default 'NOT FOUND')]"/>
+        
+    </flow>
+
+
+    <!-- ========================================= -->
+<!-- API: Update Invoice                       -->
+<!-- ========================================= -->
+<flow name="update-invoice-api" doc:id="update-invoice-api">
+    <http:listener config-ref="HTTP_Listener_config" 
+                  path="/update-invoice" 
+                  allowedMethods="PATCH"
+                  doc:name="Update Invoice Endpoint"/>
+    
+    <logger level="INFO" 
+            doc:name="Log Update Request"
+            message="[NetSuite Wrapper] Received invoice update request"/>
+    
+    <set-variable variableName="invoiceId" 
+                 value="#[payload.invoiceId]"
+                 doc:name="Extract Invoice ID"/>
+    
+    <logger level="INFO"
+            doc:name="Log Invoice ID"
+            message="#['[NetSuite Wrapper] Updating invoice ' ++ (vars.invoiceId default 'UNKNOWN') ++ ' - Setting custbody_sub_canceled = true']"/>
+    
+    <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+    <set-variable variableName="netsuiteAccessToken" 
+                 value="#[payload.access_token]" 
+                 doc:name="Store Access Token"/>
+    
+    <ee:transform doc:name="Build Invoice Update">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    custbody_sub_canceled: true
+}]]></ee:set-payload>
+        </ee:message>
+    </ee:transform>
+    
+    <http:request config-ref="NetSuite_Token_HTTP_Config" 
+                 method="PATCH" 
+                 path="#['/services/rest/record/v1/invoice/' ++ vars.invoiceId]"
+                 doc:name="Update Invoice in NetSuite">
+        <http:headers><![CDATA[#[{
+            "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        }]]]></http:headers>
+        <http:response-validator>
+            <http:success-status-code-validator values="200,204"/>
+        </http:response-validator>
+    </http:request>
+    
+    <logger level="INFO"
+            doc:name="Log NetSuite Response"
+            message="#['[NetSuite Wrapper] NetSuite update response: ' ++ write(payload, 'application/json')]"/>
+    
+    <ee:transform doc:name="Build Success Response">
+        <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: true,
+    invoiceId: vars.invoiceId,
+    message: "Invoice updated successfully"
+}]]></ee:set-payload>
+        </ee:message>
+    </ee:transform>
+    
+    <logger level="INFO"
+            doc:name="Log Update Complete"
+            message="#['[NetSuite Wrapper] Invoice ' ++ vars.invoiceId ++ ' updated successfully']"/>
+
+    <!-- ✅ ERROR HANDLER ADDED HERE -->
+    <error-handler>
+        <!-- Handle already updated (400) -->
+        <on-error-continue 
+            type="HTTP:BAD_REQUEST"
+            logException="false"
+            doc:name="Handle Already Updated">
+            <logger level="WARN"
+                    doc:name="Log Already Updated"
+                    message="#['[NetSuite Wrapper] Invoice ' ++ (vars.invoiceId default 'UNKNOWN') ++ ' already updated, skipping']"/>
+            <ee:transform doc:name="Already Updated Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: true,
+    invoiceId: vars.invoiceId,
+    message: "Invoice already updated, no changes needed"
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </on-error-continue>
+
+        <!-- Handle timeout - return 504 so caller can retry safely -->
+        <on-error-propagate 
+            type="HTTP:TIMEOUT"
+            doc:name="Handle Timeout">
+            <logger level="ERROR"
+                    doc:name="Log Timeout"
+                    message="#['[NetSuite Wrapper] Timeout updating invoice ' ++ (vars.invoiceId default 'UNKNOWN') ++ ' - NetSuite may have processed it']"/>
+            <ee:transform doc:name="Timeout Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: false,
+    invoiceId: vars.invoiceId,
+    message: "Request timed out - please verify invoice status before retrying"
+}]]></ee:set-payload>
+                </ee:message>
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[504]]></ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+        </on-error-propagate>
+    </error-handler>
+
+</flow>
+    <!-- ========================================= -->
+    <!-- SUB-FLOW: NetSuite OAuth Token           -->
+    <!-- ========================================= -->
+    <flow name="netsuite-oauth-token-flow" doc:id="netsuite-oauth-token-flow">
+        <java:invoke-static doc:name="Generate JWT" 
+                           class="NetSuiteJwtGenerator" 
+                           method="generateJwtToken(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String)" 
+                           target="jwtToken">
+            <java:args><![CDATA[#[%dw 2.0
+---
+{
+    arg0: p('secure::netsuite.certificate.id'),
+    arg1: p('secure::netsuite.consumer.key'),
+    arg2: p('secure::netsuite.account'),
+    arg3: p('netsuite.keystore.path'),
+    arg4: p('secure::netsuite.keystore.password'),
+    arg5: p('secure::netsuite.certificate.alias')
+}]]]></java:args>
+        </java:invoke-static>
+
+        <http:request method="POST" 
+                     config-ref="NetSuite_Token_HTTP_Config" 
+                     path="/services/rest/auth/oauth2/v1/token">
+            <http:body><![CDATA[#[%dw 2.0
+output application/x-www-form-urlencoded
+---
+{
+    "grant_type": "client_credentials",
+    "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    "client_assertion": vars.jwtToken
+}]]]></http:body>
+        </http:request>
+    </flow>
+
+    
+
+</mule>

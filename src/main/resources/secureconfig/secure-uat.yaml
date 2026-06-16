@@ -1,0 +1,18 @@
+# Secure Properties for Stripe to NetSuite Payment Integration
+# Use MuleSoft Secure Properties Tool to encrypt these values
+# Command: java -cp secure-properties-tool-j17.jar com.mulesoft.tools.SecurePropertiesTool file encrypt Blowfish CBC <master-key> <property-value>
+
+# NetSuite REST API Configuration with Certificate-based JWT Authentication
+netsuite:
+  account: "4098050_SB1"
+  rest:
+    baseUrl: "4098050-sb1.suitetalk.api.netsuite.com"
+  consumer:
+    key: "![OEof+67sFgQTIa+YTAWlZ0LCo+HP008uF+NNES86lmTKexztXvgyHvyBvHbFeWU1sON+YZAIKjI76T3MJwNHHqGhanxg3u0Ntt+jOYzPOT/65K0cE+aaE89gX1QkMxgR]" # Integration Consumer Key
+    secret: "![aUEL9QRhLN/CX0HbNT3Yxoi8mU9FuHiQmso1wbK7o4EPWgTSA4r+yJBcaCQ5HmMuhOZ6Bsz+MxCSIL2lyokLSr8kWeNbsPaKL6cEfoL+OYtemN5MdkqQ+BDgFyozyjxl]" # Integration Consumer Secret
+
+  certificate:
+    id: "![YhdaZ0wbwe4JRPbQPB4sMwzXO7NZbNNypg1a27lPkEEC56SduxXeKbqq+nOBU8RV11lUcoOlwnY9YIYVvRca7g==]"
+    alias: "![4dv7l0lQBf8afp7aQHB6zF1mhvtuAGDxMxFIfIgIypI=]"
+  keystore:
+    password: "![fYB8ktlkKwF0YQfXsDgpX5U8xYkkSZUy57+FLOZMYdmPl3b2qfOxlC5dPESNVfGGM8lZzIgIQzEq3qZuBaHfEg==]"

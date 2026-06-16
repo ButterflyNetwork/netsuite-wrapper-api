@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
+	xmlns="http://www.mulesoft.org/schema/mule/core"
+	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xmlns:secure-properties="http://www.mulesoft.org/schema/mule/secure-properties"
+	xmlns:tls="http://www.mulesoft.org/schema/mule/tls" xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+	http://www.mulesoft.org/schema/mule/secure-properties http://www.mulesoft.org/schema/mule/secure-properties/current/mule-secure-properties.xsd
+	http://www.mulesoft.org/schema/mule/tls http://www.mulesoft.org/schema/mule/tls/current/mule-tls.xsd">
+
+<http:listener-config name="HTTP_Listener_config">
+    <http:listener-connection host="0.0.0.0" port="8081" />
+</http:listener-config>
+    
+
+       <!-- Secure Configuration Properties -->
+    <secure-properties:config 
+        doc:name="Secure Properties Config" 
+        file="secureconfig/secure-${env}.yaml" 
+        key="${secure.key}" 
+        name="Secure_Properties_Config">
+        <secure-properties:encrypt 
+            algorithm="AES" 
+            mode="CBC" 
+            useRandomIVs="true">
+        </secure-properties:encrypt>
+    </secure-properties:config>
+
+
+	    <http:request-config 
+        doc:name="NetSuite Token Request" 
+        name="NetSuite_Token_HTTP_Config"
+        responseTimeout="45000"
+        followRedirects="false">
+        <http:request-connection 
+            host="${secure::netsuite.rest.baseUrl}" 
+            port="443" 
+            protocol="HTTPS"
+            connectionIdleTimeout="20000"
+            usePersistentConnections="false"
+            maxConnections="8">
+            <tls:context>
+                <tls:trust-store insecure="false"/>
+            </tls:context>
+        </http:request-connection>
+    </http:request-config>
+
+
+ <!-- Configuration Properties -->
+    <configuration-properties 
+        doc:name="Configuration properties" 
+        file="config/${env}.properties">
+    </configuration-properties>
+    
+
+
+    <!-- HTTP Request Configuration for NetSuite REST API calls with Enhanced Connection Management -->
+    <http:request-config 
+        doc:name="NetSuite HTTP Request Configuration" 
+        name="NetSuite_REST_HTTP_Config"
+        responseTimeout="45000"
+        followRedirects="false">
+        <http:request-connection 
+            host="${secure::netsuite.rest.baseUrl}" 
+            port="443" 
+            protocol="HTTPS"
+            connectionIdleTimeout="20000"
+            usePersistentConnections="false"
+            maxConnections="15">
+            <tls:context>
+                <tls:trust-store insecure="false"/>
+            </tls:context>
+        </http:request-connection>
+    </http:request-config>
+
+<!-- HTTP Request Configuration for NetSuite API -->
+    <http:request-config 
+        doc:name="NetSuite HTTP Config" 
+        name="NetSuite_HTTP_Config"
+        responseTimeout="45000"
+        followRedirects="false">
+        <http:request-connection 
+            host="${secure::netsuite.rest.baseUrl}" 
+            port="443" 
+            protocol="HTTPS"
+            connectionIdleTimeout="20000"
+            usePersistentConnections="false"
+            maxConnections="10">
+            <tls:context>
+                <tls:trust-store insecure="false"/>
+            </tls:context>
+        </http:request-connection>
+    </http:request-config>
+</mule>
