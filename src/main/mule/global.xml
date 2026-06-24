@@ -4,14 +4,26 @@
 	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
 	xmlns:secure-properties="http://www.mulesoft.org/schema/mule/secure-properties"
+	xmlns:os="http://www.mulesoft.org/schema/mule/os"
 	xmlns:tls="http://www.mulesoft.org/schema/mule/tls" xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
 http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
 	http://www.mulesoft.org/schema/mule/secure-properties http://www.mulesoft.org/schema/mule/secure-properties/current/mule-secure-properties.xsd
+	http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
 	http://www.mulesoft.org/schema/mule/tls http://www.mulesoft.org/schema/mule/tls/current/mule-tls.xsd">
 
 <http:listener-config name="HTTP_Listener_config">
     <http:listener-connection host="0.0.0.0" port="8081" />
 </http:listener-config>
+
+    <!-- In-memory cache for the NetSuite OAuth token (~50 min TTL; NetSuite tokens live ~60 min) -->
+    <os:object-store name="Token_Object_Store"
+                     doc:name="NetSuite Token Cache"
+                     persistent="false"
+                     maxEntries="10"
+                     entryTtl="50"
+                     entryTtlUnit="MINUTES"
+                     expirationInterval="5"
+                     expirationIntervalUnit="MINUTES"/>
     
 
        <!-- Secure Configuration Properties -->
@@ -38,7 +50,7 @@ http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/htt
             port="443" 
             protocol="HTTPS"
             connectionIdleTimeout="20000"
-            usePersistentConnections="false"
+            usePersistentConnections="true"
             maxConnections="8">
             <tls:context>
                 <tls:trust-store insecure="false"/>

@@ -14,6 +14,6 @@ netsuite:
   # Certificate Configuration for JWT Signing
   certificate:
     id: "![qbCuM+hSkipDn3zR4g0hFQsxvHi2+GCquXyZckFC4vkaTvZe1Bz5+Hz2txDrWAXKN0MCgu1p6OeKrkymYbcIbg==]"  # Certificate ID in NetSuite
-    alias: "![sNDogOQZzsDQc8p59CP9Zm/Kx83vNov36UmUL5fouuroSQwGhaqMzilApSha6zxU]"  # Certificate alias in keystore
+    alias: "![g+ONNuFx9Jrc+wzL8S0xPCGQ4Dxhr0c6eXOzobYi1+AliVyZ5HRzxKtBaChmUonB]"  # Certificate alias in keystore
   keystore:
-    password: "![/4Le8L2hvlJjWNE6/nHS7ptq+6xeu3q28ggh+3g3zmLvb4L4lJ5oKUNsXBok4u/fljPfBbnkLIfrUm15cwpfzA==]"  # Keystore password
+    password: "![OFZyjis5X/DRnW5cD4OLRDZcC7NwFJblJWBExXpPzHlAP1WAXvPy51mHe2LAFCEQCS8shavjddJ6TeDRP1rxRA==]"  # Keystore password

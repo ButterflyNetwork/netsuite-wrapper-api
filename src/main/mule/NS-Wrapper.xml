@@ -5,10 +5,12 @@
       xmlns="http://www.mulesoft.org/schema/mule/core" 
       xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" 
       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
       xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
       http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
       http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
-      http://www.mulesoft.org/schema/mule/java http://www.mulesoft.org/schema/mule/java/current/mule-java.xsd">
+      http://www.mulesoft.org/schema/mule/java http://www.mulesoft.org/schema/mule/java/current/mule-java.xsd
+      http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
 
     <!-- ========================================= -->
     <!-- API: Get Current Fiscal Quarter          -->
@@ -172,7 +174,7 @@ output application/json
     
     <logger level="INFO"
             doc:name="Log NetSuite Response"
-            message="#['[NetSuite Wrapper] NetSuite update response: ' ++ write(payload, 'application/json')]"/>
+            message="#[%dw 2.0 output application/java --- '[NetSuite Wrapper] NetSuite update response: ' ++ write(payload, 'application/json')]"/>
     
     <ee:transform doc:name="Build Success Response">
         <ee:message>
@@ -242,9 +244,271 @@ output application/json
 
 </flow>
     <!-- ========================================= -->
-    <!-- SUB-FLOW: NetSuite OAuth Token           -->
+    <!-- API: Run SuiteQL (generic pass-through)   -->
+    <!-- Body: { "q": "<suiteql>" }  Query params: limit, offset (optional) -->
+    <!-- Returns NetSuite query body as-is: { items, count, hasMore, ... } -->
+    <!-- ========================================= -->
+    <flow name="run-suiteql-api" doc:id="run-suiteql-api">
+        <http:listener config-ref="HTTP_Listener_config"
+                      path="/suiteql"
+                      allowedMethods="POST"
+                      doc:name="Run SuiteQL Endpoint"/>
+
+        <set-variable variableName="suiteqlBody"  value="#[payload]" doc:name="Store SuiteQL Body"/>
+        <set-variable variableName="suiteqlLimit"  value="#[attributes.queryParams.limit default '1000']" doc:name="Store Limit"/>
+        <set-variable variableName="suiteqlOffset" value="#[attributes.queryParams.offset default '0']" doc:name="Store Offset"/>
+
+        <logger level="INFO" doc:name="Log SuiteQL Request"
+                message="#['[NetSuite Wrapper] SuiteQL request received (limit=' ++ vars.suiteqlLimit ++ ', offset=' ++ vars.suiteqlOffset ++ ')']"/>
+
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Access Token"/>
+
+        <try doc:name="Execute SuiteQL (401 auto-refresh)">
+            <flow-ref name="ns-exec-suiteql" doc:name="Execute SuiteQL"/>
+            <error-handler>
+                <on-error-continue type="HTTP:UNAUTHORIZED" doc:name="Refresh Token and Retry">
+                    <logger level="WARN" doc:name="Log 401 Refresh" message="[NetSuite Wrapper] Got 401 - refreshing token and retrying (Execute SuiteQL)"/>
+                    <flow-ref name="netsuite-generate-token" doc:name="Force Refresh Token"/>
+                    <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Refreshed Token"/>
+                    <flow-ref name="ns-exec-suiteql" doc:name="Retry Execute SuiteQL"/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <logger level="INFO" doc:name="Log SuiteQL Result"
+                message="#['[NetSuite Wrapper] SuiteQL returned ' ++ (sizeOf(payload.items default []) as String) ++ ' rows']"/>
+
+        <error-handler>
+            <on-error-propagate type="HTTP:TIMEOUT" doc:name="SuiteQL Timeout">
+                <logger level="ERROR" doc:name="Log SuiteQL Timeout" message="[NetSuite Wrapper] SuiteQL request timed out"/>
+                <ee:transform doc:name="SuiteQL Timeout Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0 output application/json --- { success: false, error: "NetSuite SuiteQL request timed out" }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY" doc:name="SuiteQL Error">
+                <logger level="ERROR" doc:name="Log SuiteQL Error"
+                        message="#['[NetSuite Wrapper] SuiteQL error: ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="SuiteQL Error Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0 output application/json --- { success: false, error: (error.description default "SuiteQL failed") }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ========================================= -->
+    <!-- API: Get Sales Order (with field filter)  -->
+    <!-- GET /salesorder/{orderId}?fields=...      -->
+    <!-- Returns NetSuite record body as-is        -->
+    <!-- ========================================= -->
+    <flow name="get-salesorder-api" doc:id="get-salesorder-api">
+        <http:listener config-ref="HTTP_Listener_config"
+                      path="/salesorder/{orderId}"
+                      allowedMethods="GET"
+                      doc:name="Get Sales Order Endpoint"/>
+
+        <set-variable variableName="orderId" value="#[attributes.uriParams.orderId]" doc:name="Extract Order ID"/>
+        <set-variable variableName="fields"  value="#[attributes.queryParams.fields default '']" doc:name="Extract Fields Filter"/>
+
+        <logger level="INFO" doc:name="Log Get Order Request"
+                message="#['[NetSuite Wrapper] Get Sales Order ' ++ (vars.orderId default 'UNKNOWN') ++ ' (fields=' ++ vars.fields ++ ')']"/>
+
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Access Token"/>
+
+        <try doc:name="Get Sales Order (401 auto-refresh)">
+            <flow-ref name="ns-exec-get-salesorder" doc:name="Get Sales Order"/>
+            <error-handler>
+                <on-error-continue type="HTTP:UNAUTHORIZED" doc:name="Refresh Token and Retry">
+                    <logger level="WARN" doc:name="Log 401 Refresh" message="[NetSuite Wrapper] Got 401 - refreshing token and retrying (Get Sales Order)"/>
+                    <flow-ref name="netsuite-generate-token" doc:name="Force Refresh Token"/>
+                    <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Refreshed Token"/>
+                    <flow-ref name="ns-exec-get-salesorder" doc:name="Retry Get Sales Order"/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <logger level="INFO" doc:name="Log Get Order Result"
+                message="#['[NetSuite Wrapper] Retrieved Sales Order ' ++ (vars.orderId default 'UNKNOWN')]"/>
+
+        <error-handler>
+            <on-error-propagate type="ANY" doc:name="Get Order Error">
+                <logger level="ERROR" doc:name="Log Get Order Error"
+                        message="#['[NetSuite Wrapper] Error fetching Sales Order ' ++ (vars.orderId default 'UNKNOWN') ++ ': ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="Get Order Error Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0 output application/json --- { success: false, orderId: vars.orderId, error: (error.description default "Get Sales Order failed") }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- ========================================= -->
+    <!-- API: Update Sales Order (PATCH)           -->
+    <!-- PATCH /salesorder/{orderId}  Body = field map -->
+    <!-- Always returns 200 with { success, statusCode, orderId } -->
+    <!-- ========================================= -->
+    <flow name="update-salesorder-api" doc:id="update-salesorder-api">
+        <http:listener config-ref="HTTP_Listener_config"
+                      path="/salesorder/{orderId}"
+                      allowedMethods="PATCH"
+                      doc:name="Update Sales Order Endpoint"/>
+
+        <set-variable variableName="orderId"      value="#[attributes.uriParams.orderId]" doc:name="Extract Order ID"/>
+        <set-variable variableName="updateFields" value="#[payload]" doc:name="Store Update Fields"/>
+
+        <logger level="INFO" doc:name="Log Update Order Request"
+                message="#[%dw 2.0 output application/java --- '[NetSuite Wrapper] Update Sales Order ' ++ (vars.orderId default 'UNKNOWN') ++ ' with: ' ++ write(vars.updateFields, 'application/json')]"/>
+
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Access Token"/>
+
+        <try doc:name="Update Sales Order (401 auto-refresh)">
+            <flow-ref name="ns-exec-update-salesorder" doc:name="Update Sales Order"/>
+            <error-handler>
+                <on-error-continue type="HTTP:UNAUTHORIZED" doc:name="Refresh Token and Retry">
+                    <logger level="WARN" doc:name="Log 401 Refresh" message="[NetSuite Wrapper] Got 401 - refreshing token and retrying (Update Sales Order)"/>
+                    <flow-ref name="netsuite-generate-token" doc:name="Force Refresh Token"/>
+                    <set-variable variableName="netsuiteAccessToken" value="#[payload.access_token]" doc:name="Store Refreshed Token"/>
+                    <flow-ref name="ns-exec-update-salesorder" doc:name="Retry Update Sales Order"/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <set-variable variableName="nsStatus" value="#[attributes.statusCode default 204]" doc:name="Capture NS Status"/>
+
+        <ee:transform doc:name="Update Success Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: true,
+    orderId: vars.orderId,
+    statusCode: vars.nsStatus,
+    message: "Sales order updated successfully"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <logger level="INFO" doc:name="Log Update Order Success"
+                message="#['[NetSuite Wrapper] Sales Order ' ++ (vars.orderId default 'UNKNOWN') ++ ' updated (status ' ++ (vars.nsStatus default 0) as String ++ ')']"/>
+
+        <!-- Always return 200 with success flag so the batch caller branches cleanly and never throws -->
+        <error-handler>
+            <on-error-continue type="ANY" doc:name="Update Order Error">
+                <logger level="ERROR" doc:name="Log Update Order Error"
+                        message="#['[NetSuite Wrapper] Failed to update Sales Order ' ++ (vars.orderId default 'UNKNOWN') ++ ': ' ++ (error.errorType.identifier default '') ++ ' - ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="Update Failure Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success: false,
+    orderId: vars.orderId,
+    errorType: (error.errorType.identifier default "UNKNOWN"),
+    message: (error.description default "Sales order update failed")
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <!-- ========================================= -->
+    <!-- NetSuite REST call sub-flows (reused for 401 auto-refresh retry) -->
+    <!-- ========================================= -->
+    <sub-flow name="ns-exec-suiteql">
+        <http:request config-ref="NetSuite_Token_HTTP_Config"
+                     method="POST"
+                     path="/services/rest/query/v1/suiteql"
+                     doc:name="Execute SuiteQL">
+            <http:body><![CDATA[#[output application/json --- { q: vars.suiteqlBody.q }]]]></http:body>
+            <http:headers><![CDATA[#[output application/java
+---
+{
+    "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "Prefer": "transient"
+}]]]></http:headers>
+            <http:query-params><![CDATA[#[output application/java
+---
+{
+    "limit": vars.suiteqlLimit,
+    "offset": vars.suiteqlOffset
+}]]]></http:query-params>
+            <http:response-validator>
+                <http:success-status-code-validator values="200"/>
+            </http:response-validator>
+        </http:request>
+    </sub-flow>
+
+    <sub-flow name="ns-exec-get-salesorder">
+        <http:request config-ref="NetSuite_Token_HTTP_Config"
+                     method="GET"
+                     path="#['/services/rest/record/v1/salesOrder/' ++ vars.orderId]"
+                     doc:name="Get Sales Order from NetSuite">
+            <http:headers><![CDATA[#[output application/java
+---
+{
+    "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+    "Accept": "application/json"
+}]]]></http:headers>
+            <http:query-params><![CDATA[#[output application/java
+---
+if ((vars.fields default '') != '') { "fields": vars.fields } else {}]]]></http:query-params>
+            <http:response-validator>
+                <http:success-status-code-validator values="200"/>
+            </http:response-validator>
+        </http:request>
+    </sub-flow>
+
+    <sub-flow name="ns-exec-update-salesorder">
+        <http:request config-ref="NetSuite_Token_HTTP_Config"
+                     method="PATCH"
+                     path="#['/services/rest/record/v1/salesOrder/' ++ vars.orderId]"
+                     doc:name="Update Sales Order in NetSuite">
+            <http:body><![CDATA[#[output application/json --- vars.updateFields]]]></http:body>
+            <http:headers><![CDATA[#[output application/java
+---
+{
+    "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+    "Content-Type": "application/json"
+}]]]></http:headers>
+            <http:response-validator>
+                <http:success-status-code-validator values="200,204"/>
+            </http:response-validator>
+        </http:request>
+    </sub-flow>
+
+    <!-- ========================================= -->
+    <!-- NetSuite OAuth Token (cached in Object Store) -->
+    <!-- Returns payload.access_token, from cache when available -->
     <!-- ========================================= -->
     <flow name="netsuite-oauth-token-flow" doc:id="netsuite-oauth-token-flow">
+        <os:retrieve key="ns_access_token" objectStore="Token_Object_Store" target="cachedToken" doc:name="Get Cached Token">
+            <os:default-value><![CDATA[#[""]]]></os:default-value>
+        </os:retrieve>
+        <choice doc:name="Token cached?">
+            <when expression="#[(vars.cachedToken default '') != '']">
+                <set-payload value="#[{ access_token: vars.cachedToken }]" doc:name="Use Cached Token"/>
+                <logger level="DEBUG" doc:name="Log Token Cache Hit" message="[NetSuite Wrapper] Using cached NetSuite token"/>
+            </when>
+            <otherwise>
+                <flow-ref name="netsuite-generate-token" doc:name="Generate New Token"/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- Forces a fresh token: JWT -> token request -> cache. Leaves payload.access_token. -->
+    <flow name="netsuite-generate-token" doc:id="netsuite-generate-token">
         <java:invoke-static doc:name="Generate JWT" 
                            class="NetSuiteJwtGenerator" 
                            method="generateJwtToken(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String)" 
@@ -273,6 +537,11 @@ output application/x-www-form-urlencoded
     "client_assertion": vars.jwtToken
 }]]]></http:body>
         </http:request>
+
+        <os:store key="ns_access_token" objectStore="Token_Object_Store" doc:name="Cache Token">
+            <os:value><![CDATA[#[payload.access_token]]]></os:value>
+        </os:store>
+        <logger level="INFO" doc:name="Log Token Generated" message="[NetSuite Wrapper] Generated and cached a new NetSuite token"/>
     </flow>
 
     
