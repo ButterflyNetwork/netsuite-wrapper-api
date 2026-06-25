@@ -422,6 +422,282 @@ output application/json
     </flow>
 
     <!-- ========================================= -->
+    <!-- API: Get Item Base Price                  -->
+    <!-- ========================================= -->
+    <flow name="post-item-base-price-api" doc:id="post-item-base-price-api">
+        <http:listener config-ref="HTTP_Listener_config"
+                      path="/item-base-price"
+                      allowedMethods="POST"
+                      doc:name="Item Base Price Endpoint"/>
+
+        <logger level="INFO"
+                doc:name="Log Request"
+                message="[NetSuite Wrapper] Received item base price request"/>
+
+        <!-- Capture request values before OAuth flow-ref overwrites payload -->
+        <set-variable variableName="originalItemId"
+                     value="#[payload.itemId]"
+                     doc:name="Store Item ID"/>
+        <set-variable variableName="originalCurrencyId"
+                     value="#[payload.currencyId]"
+                     doc:name="Store Currency ID"/>
+
+        <logger level="INFO"
+                doc:name="Log Lookup Params"
+                message="#['[NetSuite Wrapper] Looking up base price for item ' ++ (vars.originalItemId default 'UNKNOWN') ++ ', currency ' ++ (vars.originalCurrencyId default 'UNKNOWN')]"/>
+
+        <!-- Get OAuth Token -->
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken"
+                     value="#[payload.access_token]"
+                     doc:name="Store Access Token"/>
+
+        <logger level="INFO"
+                doc:name="Log Token Retrieved"
+                message="[NetSuite Wrapper] OAuth token retrieved successfully"/>
+
+        <!-- Build SuiteQL Query -->
+        <ee:transform doc:name="Build Query" doc:id="build-item-price-query">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "q": "SELECT item.id AS itemId, pricing.unitprice AS unitPrice, currency.symbol AS currencyIso FROM pricing INNER JOIN item ON pricing.item = item.id INNER JOIN currency ON pricing.currency = currency.id WHERE pricing.item = '"
+         ++ vars.originalItemId
+         ++ "' AND pricing.currency = '"
+         ++ vars.originalCurrencyId
+         ++ "' AND pricing.pricelevel = 1"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <logger level="INFO"
+                doc:name="Log Query"
+                message="[NetSuite Wrapper] Executing SuiteQL query for item base price"/>
+
+        <!-- Execute SuiteQL -->
+        <http:request config-ref="NetSuite_Token_HTTP_Config"
+                     method="POST"
+                     path="/services/rest/query/v1/suiteql"
+                     doc:name="Execute SuiteQL">
+            <http:headers><![CDATA[#[output application/java
+---
+{
+    "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+    "Prefer": "transient"
+}]]]></http:headers>
+            <http:response-validator>
+                <http:success-status-code-validator values="200,400,404,500"/>
+            </http:response-validator>
+        </http:request>
+
+        <logger level="INFO"
+                doc:name="Log Raw Response"
+                message="#['[NetSuite Wrapper] NetSuite returned ' ++ (sizeOf(payload.items default []) as String) ++ ' price rows']"/>
+
+        <!-- Build Clean Response -->
+        <ee:transform doc:name="Build Price Response" doc:id="build-price-response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var results = payload.items default []
+var first = results[0]
+---
+if (sizeOf(results) > 0)
+{
+    success    : true,
+    itemId     : vars.originalItemId,
+    currencyId : vars.originalCurrencyId,
+    unitPrice  : first.unitPrice default 0.00
+}
+else
+{
+    success    : false,
+    itemId     : vars.originalItemId,
+    currencyId : vars.originalCurrencyId,
+    unitPrice  : 0.00,
+    error      : "No base price found for item"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <logger level="INFO"
+                doc:name="Log Final Response"
+                message="#['[NetSuite Wrapper] Item base price lookup complete for item ' ++ (vars.originalItemId default 'UNKNOWN')]"/>
+
+        <!-- ✅ ERROR HANDLER -->
+        <error-handler>
+            <on-error-continue
+                type="ANY"
+                doc:name="Handle Lookup Failure">
+                <logger level="ERROR"
+                        doc:name="Log Lookup Failure"
+                        message="#['[NetSuite Wrapper] NetSuite item base price lookup failed: ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="Error Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success    : false,
+    itemId     : vars.originalItemId default "",
+    unitPrice  : 0.00,
+    error      : error.description
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+
+    </flow>
+
+
+    <!-- ========================================= -->
+    <!-- API: Update Sales Order EDI Status        -->
+    <!-- ========================================= -->
+    <flow name="patch-update-sales-order-edi-api" doc:id="patch-update-sales-order-edi-api">
+        <http:listener config-ref="HTTP_Listener_config"
+                      path="/update-sales-order-edi"
+                      allowedMethods="PATCH"
+                      doc:name="Update Sales Order EDI Endpoint"/>
+
+        <logger level="INFO"
+                doc:name="Log Request"
+                message="[NetSuite Wrapper] Received sales order EDI update request"/>
+
+        <!-- Capture request values before OAuth flow-ref overwrites payload -->
+        <set-variable variableName="originalInternalId"
+                     value="#[payload.internalId]"
+                     doc:name="Store Internal ID"/>
+        <set-variable variableName="originalEdiMessage"
+                     value="#[payload.ediMessage]"
+                     doc:name="Store EDI Message"/>
+        <set-variable variableName="originalExecutionId"
+                     value="#[payload.executionId]"
+                     doc:name="Store Execution ID"/>
+        <set-variable variableName="originalDateSentTo3PL"
+                     value="#[payload.dateSentTo3PL]"
+                     doc:name="Store Date Sent To 3PL"/>
+
+        <logger level="INFO"
+                doc:name="Log Internal ID"
+                message="#['[NetSuite Wrapper] Updating sales order ' ++ (vars.originalInternalId default 'UNKNOWN') ++ ' EDI status']"/>
+
+        <!-- Get OAuth Token -->
+        <flow-ref doc:name="Get OAuth Token" name="netsuite-oauth-token-flow"/>
+        <set-variable variableName="netsuiteAccessToken"
+                     value="#[payload.access_token]"
+                     doc:name="Store Access Token"/>
+
+        <logger level="INFO"
+                doc:name="Log Token Retrieved"
+                message="[NetSuite Wrapper] OAuth token retrieved successfully"/>
+
+        <!-- Build Sales Order Update Body -->
+        <ee:transform doc:name="Build SO Update">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "custbody_etl_edi_940_message"  : vars.originalEdiMessage,
+    "custbody_etl_execution_id"     : vars.originalExecutionId,
+    "custbody_edi_date_sent_to_3pl" : vars.originalDateSentTo3PL
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <!-- Update Sales Order in NetSuite -->
+        <http:request config-ref="NetSuite_Token_HTTP_Config"
+                     method="PATCH"
+                     path="#['/services/rest/record/v1/salesOrder/' ++ vars.originalInternalId]"
+                     doc:name="Update Sales Order in NetSuite">
+            <http:headers><![CDATA[#[{
+                "Authorization": "Bearer " ++ vars.netsuiteAccessToken,
+                "Content-Type": "application/json",
+                "Accept": "application/json"
+            }]]]></http:headers>
+            <http:response-validator>
+                <http:success-status-code-validator values="200,204"/>
+            </http:response-validator>
+        </http:request>
+
+        <logger level="INFO"
+                doc:name="Log NetSuite Response"
+                message="#['[NetSuite Wrapper] NetSuite sales order update response received']"/>
+
+        <!-- Build Success Response -->
+        <ee:transform doc:name="Build Success Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success   : true,
+    internalId: vars.originalInternalId,
+    message   : "Sales order EDI status updated successfully"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <logger level="INFO"
+                doc:name="Log Update Complete"
+                message="#['[NetSuite Wrapper] Sales order ' ++ (vars.originalInternalId default 'UNKNOWN') ++ ' EDI status updated successfully']"/>
+
+        <!-- ✅ ERROR HANDLER -->
+        <error-handler>
+            <!-- Handle bad request (400) - already updated or invalid field -->
+            <on-error-continue
+                type="HTTP:BAD_REQUEST"
+                logException="false"
+                doc:name="Handle Bad Request">
+                <logger level="ERROR"
+                        doc:name="Log Bad Request"
+                        message="#['[NetSuite Wrapper] NetSuite SO update bad request: ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="Bad Request Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success   : false,
+    internalId: vars.originalInternalId,
+    message   : "Bad request - already updated or invalid field",
+    error     : error.description
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+
+            <!-- Handle any other failure -->
+            <on-error-continue
+                type="ANY"
+                doc:name="Handle Update Failure">
+                <logger level="ERROR"
+                        doc:name="Log Update Failure"
+                        message="#['[NetSuite Wrapper] NetSuite SO update failed: ' ++ (error.description default '')]"/>
+                <ee:transform doc:name="Error Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    success   : false,
+    internalId: vars.originalInternalId,
+    message   : "NetSuite failed to update sales order EDI status",
+    error     : error.description
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+
+    </flow>
+
+    <!-- ========================================= -->
     <!-- NetSuite REST call sub-flows (reused for 401 auto-refresh retry) -->
     <!-- ========================================= -->
     <sub-flow name="ns-exec-suiteql">

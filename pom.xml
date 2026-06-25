@@ -3,7 +3,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>0443d798-81c4-42f2-9a35-96fd08a3a559</groupId>
     <artifactId>netsuite-wrapper-api</artifactId>
-    <version>1.0.12</version>
+    <version>1.0.13</version>
     <packaging>mule-application</packaging>
     <name>NetSuite Wrapper API</name>
     <properties>
